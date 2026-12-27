@@ -1,6 +1,6 @@
 databases:
   - name: twiggy-postgres
-    plan: basic-256mb
+    plan: free
     databaseName: twiggy
     user: twiggy
 
@@ -8,10 +8,10 @@ services:
   - type: web
     name: twiggy-api
     runtime: python
+    plan: free
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt && python -m alembic -c alembic.ini upgrade head && python -m app.import_data
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    preDeployCommand: python -m alembic -c alembic.ini upgrade head
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
@@ -52,6 +52,7 @@ services:
   - type: web
     name: twiggy-mcp
     runtime: python
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.mcp_entry:app --host 0.0.0.0 --port $PORT

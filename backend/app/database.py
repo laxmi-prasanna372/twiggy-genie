@@ -15,6 +15,13 @@ if not DATABASE_URL:
         "DATABASE_URL is missing from the .env file"
     )
 
+# Render provides PostgreSQL URLs with the generic postgres/postgresql scheme.
+# This project installs psycopg v3, so select SQLAlchemy's matching dialect.
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.removeprefix("postgres://")
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.removeprefix("postgresql://")
+
 
 engine = create_engine(
     DATABASE_URL,

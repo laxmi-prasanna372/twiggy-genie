@@ -79,11 +79,12 @@ The Streamlit app sends authentication tokens only to the configured API over HT
 
 ## Render services
 
-Deploy the root `render.yaml` as a Blueprint. Set `CORS_ORIGINS` to the exact React origin if hosted, and keep the provided Streamlit origin regex only if the app uses Streamlit Community Cloud. Configure matching `MCP_ISSUER_URL` and `MCP_RESOURCE_SERVER_URL` values on API and MCP services, `MCP_SERVER_URL` on the API (for example `https://YOUR-MCP-SERVICE.onrender.com/mcp`), and `MCP_PUBLIC_URL` if consumed by client configuration. Add `GEMINI_API_KEY` and SMTP credentials in Render's secret environment UI. Never put secrets in Git.
+Deploy the root `render.yaml` as a Blueprint. The Blueprint uses Free plans at the owner's request. Render Free PostgreSQL expires after 30 days and has no backups; free web services sleep after 15 minutes of inactivity, so this is a demo deployment, not durable production hosting. Set `CORS_ORIGINS` to the exact React origin if hosted, and keep the provided Streamlit origin regex only if the app uses Streamlit Community Cloud. Configure matching `MCP_ISSUER_URL` and `MCP_RESOURCE_SERVER_URL` values on API and MCP services, `MCP_SERVER_URL` on the API (for example `https://YOUR-MCP-SERVICE.onrender.com/mcp`), and `COMMERCE_API_URL` on MCP. Add `GEMINI_API_KEY` and SMTP credentials in Render's secret environment UI. Never put secrets in Git.
 
 Render commands from the blueprint:
 
 - Build: `pip install -r requirements.txt` (service root `backend`).
+- API build (also migrates and idempotently imports the actual dataset): `pip install -r requirements.txt && python -m alembic -c alembic.ini upgrade head && python -m app.import_data`.
 - API start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
 - MCP start: `uvicorn app.mcp_entry:app --host 0.0.0.0 --port $PORT`.
 - Health: `/health`.
