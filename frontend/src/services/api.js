@@ -1,8 +1,10 @@
 
-const API_BASE = "http://127.0.0.1:8000";
+// Leave empty for same-origin production deployments. Local Vite requests use
+// the dev-server proxy; separate frontend/backend hosts set this at build time.
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 
 // ==========================================
-// COMMON API REQUEST FUNCTION
+// COMMON API REQUEST
 // ==========================================
 
 export async function apiRequest(path, options = {}) {
@@ -14,7 +16,6 @@ export async function apiRequest(path, options = {}) {
     ...options.headers,
   };
 
-  // Attach JWT token to authenticated requests
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -26,7 +27,7 @@ export async function apiRequest(path, options = {}) {
       ...options,
       headers,
     });
-  } catch (error) {
+  } catch {
     throw new Error(
       "Cannot connect to Twiggy Genie backend. Check whether FastAPI is running."
     );
@@ -42,7 +43,9 @@ export async function apiRequest(path, options = {}) {
     }
 
     if (response.status === 403) {
-      throw new Error("You do not have permission to perform this action.");
+      throw new Error(
+        "You do not have permission to perform this action."
+      );
     }
 
     throw new Error(
@@ -54,7 +57,48 @@ export async function apiRequest(path, options = {}) {
 }
 
 // ==========================================
-// AUTHENTICATION
+// QUERY PARAMETER HELPERS
+// ==========================================
+
+function appendFilters(params, filters, supportedFilters) {
+  supportedFilters.forEach((key) => {
+    const value = filters[key];
+
+    if (value !== undefined && value !== null && value !== "") {
+      params.set(key, String(value));
+    }
+  });
+
+  return params;
+}
+
+function buildPaginationParams(options = {}) {
+  const params = new URLSearchParams();
+
+  const limit = Number(options.limit ?? 10);
+  const offset = Number(options.offset ?? 0);
+
+  params.set(
+    "limit",
+    String(
+      Number.isInteger(limit) && limit >= 1 && limit <= 100
+        ? limit
+        : 10
+    )
+  );
+
+  params.set(
+    "offset",
+    String(
+      Number.isInteger(offset) && offset >= 0 ? offset : 0
+    )
+  );
+
+  return params;
+}
+
+// ==========================================
+// REGISTRATION
 // ==========================================
 
 export async function registerCustomer(customerData) {
@@ -64,14 +108,44 @@ export async function registerCustomer(customerData) {
   });
 }
 
+export async function verifyRegistrationOtp(email, otp) {
+  return apiRequest("/api/auth/verify-registration-otp", {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+      otp,
+    }),
+  });
+}
+
+// RESEND REGISTRATION OTP
+
+export async function resendRegistrationOtp(email) {
+  return apiRequest("/api/auth/resend-registration-otp", {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+    }),
+  });
+}
+
+// ==========================================
+// LOGIN AND LOGOUT
+// ==========================================
+
 export async function loginCustomer(email, password) {
   const data = await apiRequest("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({
+      email,
+      password,
+    }),
   });
 
   if (!data.access_token) {
-    throw new Error("Login failed: backend did not return an access token.");
+    throw new Error(
+      "Login failed: backend did not return an access token."
+    );
   }
 
   sessionStorage.setItem("twiggy_token", data.access_token);
@@ -88,37 +162,108 @@ export function logoutCustomer() {
 }
 
 // ==========================================
-// RESTAURANTS
+// FORGOT PASSWORD / RESEND RESET OTP
 // ==========================================
 
-export async function getRestaurants(city = "") {
-  const params = new URLSearchParams({
-    limit: "100",
-    offset: "0",
+export async function forgotPassword(email) {
+  return apiRequest("/api/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+    }),
   });
+}
 
-  if (city.trim()) {
-    params.set("city", city.trim());
-  }
+export async function resetPassword(
+  email,
+  otp,
+  password,
+  confirmPassword
+) {
+  return apiRequest("/api/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+      otp,
+      password,
+      confirm_password: confirmPassword,
+    }),
+  });
+}
 
-  return apiRequest(`/api/search/restaurants?${params.toString()}`);
+// ==========================================
+// CHANGE PASSWORD / RESEND CHANGE OTP
+// ==========================================
+
+export async function requestPasswordChangeOtp() {
+  return apiRequest("/api/auth/request-password-change-otp", {
+    method: "POST",
+  });
+}
+
+export async function changePassword(
+  otp,
+  password,
+  confirmPassword
+) {
+  return apiRequest("/api/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({
+      otp,
+      password,
+      confirm_password: confirmPassword,
+    }),
+  });
+}
+
+// ==========================================
+// RESTAURANT SEARCH
+// ==========================================
+
+export async function getRestaurants(city = "", options = {}) {
+  return searchRestaurants({
+    ...options,
+    city,
+  });
 }
 
 export async function searchRestaurants(filters = {}) {
-  const params = new URLSearchParams();
+  const params = buildPaginationParams(filters);
 
-  Object.entries(filters).forEach(([key, value]) => {
-    if (value !== "" && value !== null && value !== undefined) {
-      params.set(key, String(value));
-    }
-  });
+  appendFilters(params, filters, [
+    "city",
+    "search",
+    "cuisine",
+    "food_preference",
+    "min_rating",
+    "is_open",
+    "price_min",
+    "price_max",
+    "price_band",
+  ]);
 
-  return apiRequest(`/api/search/restaurants?${params.toString()}`);
+  return apiRequest(
+    `/api/search/restaurants?${params.toString()}`
+  );
 }
 
-export async function getRestaurantMenu(restaurantId) {
+// ==========================================
+// RESTAURANT MENU
+// ==========================================
+
+export async function getRestaurantMenu(restaurantId, options = {}) {
+  const params = buildPaginationParams(options);
+
+  appendFilters(params, options, [
+    "search",
+    "veg_type",
+    "min_price",
+    "max_price",
+    "jain_friendly",
+  ]);
+
   return apiRequest(
-    `/api/restaurants/${encodeURIComponent(restaurantId)}/menu?limit=100&offset=0`
+    `/api/restaurants/${encodeURIComponent(restaurantId)}/menu?${params.toString()}`
   );
 }
 
@@ -145,7 +290,9 @@ export async function updateCartItem(dishId, quantity) {
     `/api/cart/items/${encodeURIComponent(dishId)}`,
     {
       method: "PUT",
-      body: JSON.stringify({ quantity }),
+      body: JSON.stringify({
+        quantity,
+      }),
     }
   );
 }
@@ -199,7 +346,9 @@ export async function placeOrder(confirmationId) {
 // ==========================================
 
 export async function trackOrder(orderId) {
-  return apiRequest(`/api/orders/${encodeURIComponent(orderId)}/track`);
+  return apiRequest(
+    `/api/orders/${encodeURIComponent(orderId)}/track`
+  );
 }
 
 export async function cancelOrder(orderId) {

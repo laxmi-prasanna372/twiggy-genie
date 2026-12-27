@@ -10,6 +10,7 @@ from app.user_models import User
 from app.cart_models import Cart, CartItem
 from app.order_models import OrderConfirmation
 from app.auth import decode_access_token
+from app.dish_images import image_url_for_dish
 
 
 router = APIRouter(
@@ -233,6 +234,7 @@ def build_cart_response(db: Session, cart: Cart):
         cart_items.append({
             "dish_id": item.dish_id,
             "dish_name": dish.name if dish else None,
+            "image_url": image_url_for_dish(dish.name, dish.id) if dish else None,
             "quantity": item.quantity,
             "unit_price": item.unit_price,
             "item_total": item_total
@@ -268,6 +270,12 @@ def add_to_cart(
             raise HTTPException(
                 status_code=404,
                 detail="Dish not found"
+            )
+
+        if not image_url_for_dish(dish.name, dish.id):
+            raise HTTPException(
+                status_code=404,
+                detail="Dish is unavailable until a verified food photo is added"
             )
 
         restaurant = db.query(Restaurant).filter(

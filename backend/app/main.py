@@ -1,5 +1,6 @@
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
@@ -25,6 +26,18 @@ from app.mcp_server import mcp
 from fastapi.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger(__name__)
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+
+if APP_ENV == "production" and not CORS_ORIGINS:
+    raise RuntimeError("Set CORS_ORIGINS to the deployed frontend origin(s)")
 
 
 @asynccontextmanager
@@ -38,22 +51,23 @@ app = FastAPI(
     title="Twiggy Genie API",
     description="AI-powered food ordering platform",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None if APP_ENV == "production" else "/docs",
+    redoc_url=None if APP_ENV == "production" else "/redoc",
 )
 
 # Allow React frontend to communicate with FastAPI
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# Initialize database tables
-Base.metadata.create_all(bind=engine)
+# Create tables automatically only in development. Production schemas must be
+# provisioned deliberately before the service starts.
+if APP_ENV != "production":
+    Base.metadata.create_all(bind=engine)
 
 
 # Register API routers

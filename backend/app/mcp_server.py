@@ -13,6 +13,7 @@ from app.models import Restaurant, Dish
 from app.user_models import User
 from app.cart_models import Cart, CartItem
 from app.order_models import Order, OrderItem, OrderConfirmation
+from app.dish_images import image_url_for_dish
 
 
 # ==========================================
@@ -302,6 +303,7 @@ def build_order_items(
         order_items.append({
             "dish_id": dish.id,
             "dish_name": dish.name,
+            "image_url": image_url_for_dish(dish.name, dish.id),
             "quantity": item.quantity,
             "unit_price": item.unit_price,
             "item_total": item_total
@@ -430,6 +432,9 @@ def search_restaurants(
 
             for dish in restaurant_dishes:
 
+                if not image_url_for_dish(dish.name, dish.id):
+                    continue
+
                 try:
                     validate_diet(user, dish)
                     suitable_count += 1
@@ -508,8 +513,14 @@ def get_menu(
 
         suitable_dishes = []
         excluded_count = 0
+        pictured_count = 0
 
         for dish in dishes:
+
+            image_url = image_url_for_dish(dish.name, dish.id)
+            if not image_url:
+                continue
+            pictured_count += 1
 
             try:
                 validate_diet(user, dish)
@@ -517,6 +528,7 @@ def get_menu(
                 suitable_dishes.append({
                     "id": dish.id,
                     "name": dish.name,
+                    "image_url": image_url,
                     "veg_type": dish.veg_type,
                     "jain_friendly": dish.jain_friendly,
                     "spice_level": dish.spice_level,
@@ -534,7 +546,7 @@ def get_menu(
             "restaurant_name": restaurant.name,
             "is_open": restaurant.is_open,
             "customer_diet": user.diet,
-            "total_dishes": len(dishes),
+            "total_dishes": pictured_count,
             "suitable_dishes": len(suitable_dishes),
             "excluded_dishes": excluded_count,
             "menu": suitable_dishes
@@ -585,6 +597,9 @@ def add_to_cart(
                 "error": "Dish not found",
                 "dish_id": dish_id
             }
+
+        if not image_url_for_dish(dish.name, dish.id):
+            return {"error": "Dish is unavailable until a verified food photo is added"}
 
         restaurant = db.query(Restaurant).filter(
             Restaurant.id == dish.restaurant_id
@@ -705,6 +720,7 @@ def add_to_cart(
             "restaurant": restaurant.name,
             "dish_id": dish.id,
             "dish_name": dish.name,
+            "image_url": image_url_for_dish(dish.name, dish.id),
             "quantity": cart_item.quantity,
             "unit_price": cart_item.unit_price,
             "item_total": item_total,
@@ -778,6 +794,7 @@ def view_cart(
             cart_items.append({
                 "dish_id": item.dish_id,
                 "dish_name": dish.name if dish else None,
+                "image_url": image_url_for_dish(dish.name, dish.id) if dish else None,
                 "quantity": item.quantity,
                 "unit_price": item.unit_price,
                 "item_total": item_total

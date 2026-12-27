@@ -13,6 +13,7 @@ from app.cart_models import Cart, CartItem
 from app.models import Restaurant, Dish
 from app.order_models import Order, OrderItem, OrderConfirmation
 from app.auth import decode_access_token
+from app.dish_images import image_url_for_dish
 
 
 router = APIRouter(
@@ -343,6 +344,7 @@ def build_cart_snapshot(cart, user: User, db: Session):
         current_items.append({
             "dish_id": dish.id,
             "dish_name": dish.name,
+            "image_url": image_url_for_dish(dish.name, dish.id),
             "quantity": item.quantity,
             "unit_price": item.unit_price,
             "item_total": item.quantity * item.unit_price
@@ -784,6 +786,10 @@ def track_order(
             {
                 "dish_id": item.dish_id,
                 "dish_name": item.dish_name,
+                "image_url": image_url_for_dish(
+                    db.query(Dish.name).filter(Dish.id == item.dish_id).scalar(),
+                    item.dish_id,
+                ),
                 "quantity": item.quantity,
                 "unit_price": item.unit_price,
                 "item_total": item.item_total
