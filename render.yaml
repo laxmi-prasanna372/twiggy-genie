@@ -23,31 +23,31 @@ services:
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: CORS_ORIGINS
-        sync: false
+        value: https://twiggy-genie.onrender.com
       - key: CORS_ORIGIN_REGEX
         value: https://.*\.streamlit\.app
       - key: MCP_PUBLIC_URL
-        sync: false
+        value: https://twiggy-mcp.onrender.com/mcp
       - key: MCP_SERVER_URL
-        sync: false
+        value: https://twiggy-mcp.onrender.com/mcp
       - key: MCP_ISSUER_URL
-        sync: false
+        value: https://twiggy-api.onrender.com
       - key: MCP_RESOURCE_SERVER_URL
-        sync: false
+        value: https://twiggy-mcp.onrender.com/mcp
       - key: COMMERCE_API_URL
-        sync: false
+        value: https://twiggy-api.onrender.com
       - key: GEMINI_API_KEY
         sync: false
       - key: SMTP_HOST
-        sync: false
+        value: smtp.gmail.com
       - key: SMTP_PORT
         value: "587"
       - key: SMTP_USERNAME
-        sync: false
+        value: ""
       - key: SMTP_PASSWORD
-        sync: false
+        value: ""
       - key: SMTP_FROM
-        sync: false
+        value: ""
 
   - type: web
     name: twiggy-mcp
@@ -70,8 +70,8 @@ services:
           name: twiggy-api
           envVarKey: JWT_SECRET_KEY
       - key: MCP_ISSUER_URL
-        sync: false
+        value: https://twiggy-api.onrender.com
       - key: MCP_RESOURCE_SERVER_URL
-        sync: false
+        value: https://twiggy-mcp.onrender.com/mcp
       - key: COMMERCE_API_URL
-        sync: false
+        value: https://twiggy-api.onrender.com

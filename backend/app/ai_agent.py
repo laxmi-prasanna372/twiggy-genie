@@ -13,8 +13,6 @@ from app.mcp_client import call_mcp_tool
 
 logger = logging.getLogger(__name__)
 
-client = get_gemini_client()
-
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 MAX_TOOL_OPERATIONS = 15
@@ -78,6 +76,9 @@ async def chat_with_twiggy(
 
     if not access_token:
         raise ValueError("Customer authentication is required")
+
+    # Start commerce/MCP services even when the owner has not configured Gemini.
+    client = get_gemini_client()
 
     contents = [
         types.Content(
