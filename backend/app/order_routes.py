@@ -757,6 +757,29 @@ def place_order(
 # TRACK ORDER
 # ==========================================
 
+@router.get("/history")
+def order_history(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    orders = (
+        db.query(Order)
+        .filter(Order.user_id == user.id)
+        .order_by(Order.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return [
+        {
+            "order_id": order.id,
+            "restaurant_id": order.restaurant_id,
+            "status": order.status,
+            "total_amount": order.total_amount,
+            "created_at": order.created_at.isoformat() if order.created_at else None,
+        }
+        for order in orders
+    ]
+
 @router.get("/{order_id}/track")
 def track_order(
     order_id: int,

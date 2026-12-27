@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+**/.streamlit/secrets.toml
+.streamlit/secrets.toml
 
 # Python virtual environment
 .venv/
@@ -28,6 +30,7 @@ server_error.txt
 node_modules/
 frontend/node_modules/
 frontend/dist/
+__pycache__/
 
 # Local database files
 *.db

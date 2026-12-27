@@ -1,0 +1,76 @@
+databases:
+  - name: twiggy-postgres
+    plan: basic-256mb
+    databaseName: twiggy
+    user: twiggy
+
+services:
+  - type: web
+    name: twiggy-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    preDeployCommand: python -m alembic -c alembic.ini upgrade head
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: twiggy-postgres
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.streamlit\.app
+      - key: MCP_PUBLIC_URL
+        sync: false
+      - key: MCP_SERVER_URL
+        sync: false
+      - key: MCP_ISSUER_URL
+        sync: false
+      - key: MCP_RESOURCE_SERVER_URL
+        sync: false
+      - key: COMMERCE_API_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+
+  - type: web
+    name: twiggy-mcp
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.mcp_entry:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: twiggy-postgres
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        fromService:
+          type: web
+          name: twiggy-api
+          envVarKey: JWT_SECRET_KEY
+      - key: MCP_ISSUER_URL
+        sync: false
+      - key: MCP_RESOURCE_SERVER_URL
+        sync: false
+      - key: COMMERCE_API_URL
+        sync: false

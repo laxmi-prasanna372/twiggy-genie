@@ -27,17 +27,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger(__name__)
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+_cors_value = os.getenv("CORS_ORIGINS")
+if APP_ENV == "production" and not _cors_value:
+    raise RuntimeError("Set CORS_ORIGINS to the deployed frontend origin(s)")
+
 CORS_ORIGINS = [
     origin.strip()
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
-    ).split(",")
+    for origin in (_cors_value or "http://localhost:5173,http://127.0.0.1:5173").split(",")
     if origin.strip()
 ]
-
-if APP_ENV == "production" and not CORS_ORIGINS:
-    raise RuntimeError("Set CORS_ORIGINS to the deployed frontend origin(s)")
+CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX") or None
 
 
 @asynccontextmanager
@@ -60,6 +59,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
