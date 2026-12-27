@@ -1,39 +1,21 @@
 
-import asyncio
 import os
+import pytest
 
 from app.ai_agent import chat_with_twiggy
 
 
-async def main():
-
+@pytest.mark.asyncio
+async def test_agent_finds_vegetarian_restaurants():
     token = os.getenv("TWIGGY_TEST_TOKEN")
 
     if not token:
-        print("ERROR: TWIGGY_TEST_TOKEN is missing.")
-        return
+        pytest.skip("TWIGGY_TEST_TOKEN is not configured.")
 
-    print("Connecting to Twiggy Genie AI Agent...")
+    response = await chat_with_twiggy(
+        message="Find open vegetarian restaurants in Hyderabad.",
+        access_token=token
+    )
 
-    message = "Yes, place my order now."
-
-    print("\nCustomer:")
-    print(message)
-
-    print("\nTwiggy Genie:")
-
-    try:
-        response = await chat_with_twiggy(
-            message=message,
-            access_token=token
-        )
-
-        print(response)
-
-    except Exception as error:
-        print("\nAgent test failed:")
-        print(type(error).__name__, str(error))
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    assert isinstance(response, str)
+    assert len(response.strip()) > 0

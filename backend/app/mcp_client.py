@@ -7,7 +7,6 @@ from httpx2 import AsyncClient
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-
 load_dotenv()
 
 MCP_SERVER_URL = os.getenv(
@@ -15,15 +14,15 @@ MCP_SERVER_URL = os.getenv(
     "http://localhost:8000/mcp"
 )
 
+# Tools that the AI assistant is allowed to call.
+# place_order is intentionally excluded.
 ALLOWED_TOOLS = {
     "search_restaurants",
     "get_menu",
     "add_to_cart",
     "view_cart",
     "preview_order",
-    "place_order",
     "track_order",
-    "cancel_order",
 }
 
 
@@ -33,7 +32,7 @@ async def call_mcp_tool(
     access_token: str
 ):
     if tool_name not in ALLOWED_TOOLS:
-        raise ValueError("Unknown MCP tool")
+        raise ValueError("Unknown or blocked MCP tool")
 
     if not access_token:
         raise ValueError("Customer authentication is required")

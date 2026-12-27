@@ -2,7 +2,7 @@
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -22,17 +22,20 @@ router = APIRouter(
 
 security = HTTPBearer()
 
+HIGH_VALUE_THRESHOLD = 2000
+CONFIRMATION_EXPIRY_MINUTES = 5
+
 
 # ==========================================
 # REQUEST MODELS
 # ==========================================
 
 class PlaceOrderRequest(BaseModel):
-    confirmation_id: str
+    confirmation_id: str = Field(min_length=20, max_length=200)
 
 
 class OrderApprovalRequest(BaseModel):
-    confirmation_id: str
+    confirmation_id: str = Field(min_length=20, max_length=200)
 
 
 # ==========================================
@@ -55,7 +58,7 @@ def get_current_user(
 
     user = db.query(User).filter(
         User.id == user_id,
-        User.is_active == True
+        User.is_active.is_(True)
     ).first()
 
     if not user:
@@ -68,6 +71,131 @@ def get_current_user(
 
 
 # ==========================================
+# DIET AND ALLERGEN VALIDATION
+# ==========================================
+
+def validate_diet(user: User, dish: Dish):
+
+    diet = (user.diet or "").strip().lower()
+    veg_type = (dish.veg_type or "").strip().lower()
+
+    allowed_diets = [
+        "veg",
+        "nonveg",
+        "jain",
+        "eggetarian"
+    ]
+
+    allowed_veg_types = [
+        "veg",
+        "egg",
+        "nonveg"
+    ]
+
+    if diet not in allowed_diets:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid customer dietary preference"
+        )
+
+    if veg_type not in allowed_veg_types:
+        raise HTTPException(
+            status_code=400,
+            detail="Dish has an invalid dietary classification"
+        )
+
+    if diet == "veg" and veg_type != "veg":
+        raise HTTPException(
+            status_code=400,
+            detail="This dish is not suitable for vegetarian users"
+        )
+
+    if diet == "eggetarian" and veg_type == "nonveg":
+        raise HTTPException(
+            status_code=400,
+            detail="Non-vegetarian dishes are not allowed"
+        )
+
+    if diet == "jain" and (
+        veg_type != "veg" or not dish.jain_friendly
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="This dish is not suitable for Jain users"
+        )
+
+    user_allergens = {
+        str(item).strip().lower()
+        for item in (user.allergens or [])
+    }
+
+    dish_allergens = {
+        str(item).strip().lower()
+        for item in (dish.allergens or [])
+    }
+
+    matched_allergens = user_allergens.intersection(
+        dish_allergens
+    )
+
+    if matched_allergens:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Dish contains allergens selected in your profile",
+                "allergens": sorted(matched_allergens)
+            }
+        )
+
+
+# ==========================================
+# CUSTOMER BUDGET VALIDATION
+# ==========================================
+
+def validate_customer_budget(user: User, total_amount: int):
+
+    budget = user.budget
+
+    if budget is None or budget <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Please set a valid customer budget."
+        )
+
+    if total_amount < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid order amount"
+        )
+
+    if total_amount > budget:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Your cart total ₹{total_amount} exceeds "
+                f"your budget of ₹{budget}."
+            )
+        )
+
+
+# ==========================================
+# DELIVERY ADDRESS VALIDATION
+# ==========================================
+
+def validate_delivery_address(user: User):
+
+    address = (user.address or "").strip()
+
+    if not address:
+        raise HTTPException(
+            status_code=400,
+            detail="Please add your delivery address before checkout."
+        )
+
+    return address
+
+
+# ==========================================
 # CONFIRMATION VALIDATION
 # ==========================================
 
@@ -76,6 +204,7 @@ def get_valid_confirmation(
     user_id: int,
     db: Session
 ):
+
     confirmation = db.query(OrderConfirmation).filter(
         OrderConfirmation.confirmation_id == confirmation_id,
         OrderConfirmation.user_id == user_id
@@ -111,10 +240,41 @@ def get_valid_confirmation(
 
 
 # ==========================================
+# RESTAURANT VALIDATION
+# ==========================================
+
+def validate_restaurant(restaurant_id, db: Session):
+
+    if not restaurant_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart has no selected restaurant"
+        )
+
+    restaurant = db.query(Restaurant).filter(
+        Restaurant.id == restaurant_id
+    ).first()
+
+    if not restaurant:
+        raise HTTPException(
+            status_code=400,
+            detail="Restaurant not found"
+        )
+
+    if not restaurant.is_open:
+        raise HTTPException(
+            status_code=400,
+            detail="Restaurant is currently closed"
+        )
+
+    return restaurant
+
+
+# ==========================================
 # CART SNAPSHOT HELPER
 # ==========================================
 
-def build_cart_snapshot(cart, db: Session):
+def build_cart_snapshot(cart, user: User, db: Session):
 
     items = db.query(CartItem).filter(
         CartItem.cart_id == cart.id
@@ -124,6 +284,12 @@ def build_cart_snapshot(cart, db: Session):
         raise HTTPException(
             status_code=400,
             detail="Your cart is empty"
+        )
+
+    if not cart.restaurant_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart has no selected restaurant"
         )
 
     current_items = []
@@ -140,6 +306,40 @@ def build_cart_snapshot(cart, db: Session):
                 detail=f"Dish {item.dish_id} is unavailable"
             )
 
+        if dish.restaurant_id != cart.restaurant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Cart contains a dish from another restaurant"
+            )
+
+        if item.quantity < 1 or item.quantity > 20:
+            raise HTTPException(
+                status_code=400,
+                detail="Dish quantity must be between 1 and 20."
+            )
+
+        if (
+            item.unit_price is None
+            or item.unit_price < 0
+            or dish.price is None
+            or dish.price < 0
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid dish price"
+            )
+
+        if item.unit_price != dish.price:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"The price of {dish.name} has changed. "
+                    "Remove and add the dish again."
+                )
+            )
+
+        validate_diet(user, dish)
+
         current_items.append({
             "dish_id": dish.id,
             "dish_name": dish.name,
@@ -149,35 +349,20 @@ def build_cart_snapshot(cart, db: Session):
         })
 
     total_amount = sum(
-        item["item_total"] for item in current_items
+        item["item_total"]
+        for item in current_items
     )
 
+    validate_customer_budget(user, total_amount)
+
     snapshot = {
-        "restaurant_id": cart.restaurant_id,
-        "items": current_items,
-        "total_amount": total_amount
+    "restaurant_id": cart.restaurant_id,
+    "items": current_items,
+    "total_amount": total_amount,
+    "delivery_address": validate_delivery_address(user)
     }
 
     return snapshot, current_items
-
-
-# ==========================================
-# RESTAURANT VALIDATION
-# ==========================================
-
-def validate_restaurant(restaurant_id, db: Session):
-
-    restaurant = db.query(Restaurant).filter(
-        Restaurant.id == restaurant_id
-    ).first()
-
-    if not restaurant or not restaurant.is_open:
-        raise HTTPException(
-            status_code=400,
-            detail="Restaurant is currently closed"
-        )
-
-    return restaurant
 
 
 # ==========================================
@@ -190,70 +375,91 @@ def preview_order(
     db: Session = Depends(get_db)
 ):
 
-    cart = db.query(Cart).filter(
-        Cart.user_id == user.id
-    ).first()
+    try:
+        address = validate_delivery_address(user)
 
-    if not cart:
-        raise HTTPException(
-            status_code=400,
-            detail="Your cart is empty"
+        cart = db.query(Cart).filter(
+            Cart.user_id == user.id
+        ).with_for_update().first()
+
+        if not cart:
+            raise HTTPException(
+                status_code=400,
+                detail="Your cart is empty"
+            )
+
+        restaurant = validate_restaurant(
+            cart.restaurant_id,
+            db
         )
 
-    restaurant = validate_restaurant(
-        cart.restaurant_id,
-        db
-    )
+        cart_snapshot, order_items = build_cart_snapshot(
+            cart,
+            user,
+            db
+        )
 
-    cart_snapshot, order_items = build_cart_snapshot(
-        cart,
-        db
-    )
+        subtotal = cart_snapshot["total_amount"]
 
-    subtotal = cart_snapshot["total_amount"]
+        confirmation_id = secrets.token_urlsafe(32)
 
-    confirmation_id = secrets.token_urlsafe(32)
+        expires_at = (
+            datetime.now(timezone.utc)
+            + timedelta(minutes=CONFIRMATION_EXPIRY_MINUTES)
+        )
 
-    expires_at = (
-        datetime.now(timezone.utc)
-        + timedelta(minutes=5)
-    )
+        db.query(OrderConfirmation).filter(
+            OrderConfirmation.user_id == user.id,
+            OrderConfirmation.is_used.is_(False)
+        ).update(
+            {
+                OrderConfirmation.is_used: True,
+                OrderConfirmation.customer_approved_at: None,
+                OrderConfirmation.high_value_approved_at: None
+            },
+            synchronize_session=False
+        )
 
-    confirmation = OrderConfirmation(
-        confirmation_id=confirmation_id,
-        user_id=user.id,
-        cart_snapshot=cart_snapshot,
-        total_amount=subtotal,
-        expires_at=expires_at,
-        is_used=False
-    )
+        confirmation = OrderConfirmation(
+            confirmation_id=confirmation_id,
+            user_id=user.id,
+            cart_snapshot=cart_snapshot,
+            total_amount=subtotal,
+            expires_at=expires_at,
+            is_used=False
+        )
 
-    try:
         db.add(confirmation)
         db.commit()
 
+        return {
+            "message": "Order preview generated successfully",
+            "confirmation_id": confirmation_id,
+            "expires_at": expires_at.isoformat(),
+            "customer": user.name,
+            "delivery_address": address,
+            "restaurant": restaurant.name,
+            "items": order_items,
+            "total_items": len(order_items),
+            "subtotal": subtotal,
+            "delivery_charge": 0,
+            "total_amount": subtotal,
+            "additional_approval_required": (
+                subtotal > HIGH_VALUE_THRESHOLD
+            ),
+            "status": "awaiting_confirmation"
+        }
+
+    except HTTPException:
+        db.rollback()
+        raise
+
     except Exception:
         db.rollback()
-
         raise HTTPException(
             status_code=500,
-            detail="Could not generate order confirmation"
+            detail="Could not generate order preview"
         )
-
-    return {
-        "message": "Order preview generated successfully",
-        "confirmation_id": confirmation_id,
-        "expires_at": expires_at.isoformat(),
-        "customer": user.name,
-        "delivery_address": user.address or user.city,
-        "restaurant": restaurant.name,
-        "items": order_items,
-        "total_items": len(order_items),
-        "subtotal": subtotal,
-        "delivery_charge": 0,
-        "total_amount": subtotal,
-        "status": "awaiting_confirmation"
-    }
 
 
 # ==========================================
@@ -268,6 +474,7 @@ def approve_order(
 ):
 
     try:
+        validate_delivery_address(user)
 
         confirmation = get_valid_confirmation(
             request.confirmation_id,
@@ -287,6 +494,7 @@ def approve_order(
 
         current_snapshot, _ = build_cart_snapshot(
             cart,
+            user,
             db
         )
 
@@ -302,7 +510,6 @@ def approve_order(
         )
 
         if not confirmation.customer_approved_at:
-
             confirmation.customer_approved_at = (
                 datetime.now(timezone.utc)
             )
@@ -320,7 +527,6 @@ def approve_order(
 
     except Exception:
         db.rollback()
-
         raise HTTPException(
             status_code=500,
             detail="Could not record approval"
@@ -339,6 +545,7 @@ def approve_high_value_order(
 ):
 
     try:
+        validate_delivery_address(user)
 
         confirmation = get_valid_confirmation(
             request.confirmation_id,
@@ -346,21 +553,18 @@ def approve_high_value_order(
             db
         )
 
-        # Normal approval must happen first.
         if not confirmation.customer_approved_at:
             raise HTTPException(
                 status_code=400,
                 detail="Normal customer approval is required first"
             )
 
-        # Additional approval only for amounts above Rs. 2000.
-        if confirmation.total_amount <= 2000:
+        if confirmation.total_amount <= HIGH_VALUE_THRESHOLD:
             raise HTTPException(
                 status_code=400,
                 detail="Additional approval is only required above Rs. 2000"
             )
 
-        # Lock the cart.
         cart = db.query(Cart).filter(
             Cart.user_id == user.id
         ).with_for_update().first()
@@ -371,13 +575,12 @@ def approve_high_value_order(
                 detail="Your cart is empty"
             )
 
-        # Rebuild the current cart snapshot.
         current_snapshot, _ = build_cart_snapshot(
             cart,
+            user,
             db
         )
 
-        # Compare current cart with approved preview.
         if current_snapshot != confirmation.cart_snapshot:
             raise HTTPException(
                 status_code=400,
@@ -392,15 +595,12 @@ def approve_high_value_order(
                 detail="Order amount has changed. Preview your order again."
             )
 
-        # Check restaurant availability.
         validate_restaurant(
             cart.restaurant_id,
             db
         )
 
-        # Record high-value approval.
         if not confirmation.high_value_approved_at:
-
             confirmation.high_value_approved_at = (
                 datetime.now(timezone.utc)
             )
@@ -418,7 +618,6 @@ def approve_high_value_order(
 
     except Exception:
         db.rollback()
-
         raise HTTPException(
             status_code=500,
             detail="Could not record high-value approval"
@@ -437,6 +636,7 @@ def place_order(
 ):
 
     try:
+        address = validate_delivery_address(user)
 
         confirmation = get_valid_confirmation(
             request.confirmation_id,
@@ -444,14 +644,12 @@ def place_order(
             db
         )
 
-        # Require normal customer approval.
         if not confirmation.customer_approved_at:
             raise HTTPException(
                 status_code=403,
                 detail="Customer approval is required before placing the order."
             )
 
-        # Lock the cart.
         cart = db.query(Cart).filter(
             Cart.user_id == user.id
         ).with_for_update().first()
@@ -462,9 +660,9 @@ def place_order(
                 detail="Your cart is empty"
             )
 
-        # Rebuild the cart snapshot.
         current_snapshot, current_items = build_cart_snapshot(
             cart,
+            user,
             db
         )
 
@@ -474,7 +672,6 @@ def place_order(
                 detail="Your cart has changed. Preview your order again."
             )
 
-        # Validate restaurant.
         restaurant = validate_restaurant(
             cart.restaurant_id,
             db
@@ -482,32 +679,36 @@ def place_order(
 
         total_amount = current_snapshot["total_amount"]
 
-        # Require separate approval for high-value orders.
-        if (
-            total_amount > 2000
-            and not confirmation.high_value_approved_at
-        ):
-
+        if total_amount != confirmation.total_amount:
             raise HTTPException(
-                status_code=403,
-                detail="Additional customer approval is required for orders above Rs. 2000."
+                status_code=400,
+                detail="Order amount has changed. Preview your order again."
             )
 
-        # Create order.
+        if (
+            total_amount > HIGH_VALUE_THRESHOLD
+            and not confirmation.high_value_approved_at
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Additional customer approval is required "
+                    "for orders above Rs. 2000."
+                )
+            )
+
         order = Order(
             user_id=user.id,
             restaurant_id=restaurant.id,
             status="placed",
             total_amount=total_amount,
-            delivery_address=user.address or user.city
+            delivery_address=address
         )
 
         db.add(order)
         db.flush()
 
-        # Create order items.
         for item in current_items:
-
             db.add(
                 OrderItem(
                     order_id=order.id,
@@ -519,10 +720,8 @@ def place_order(
                 )
             )
 
-        # Mark confirmation as used.
         confirmation.is_used = True
 
-        # Clear cart.
         db.query(CartItem).filter(
             CartItem.cart_id == cart.id
         ).delete(synchronize_session=False)
@@ -546,7 +745,6 @@ def place_order(
 
     except Exception:
         db.rollback()
-
         raise HTTPException(
             status_code=500,
             detail="Unable to place order"
@@ -596,62 +794,6 @@ def track_order(
 
 
 # ==========================================
-# UPDATE ORDER STATUS
-# ==========================================
-
-@router.patch("/{order_id}/status")
-def update_order_status(
-    order_id: int,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-
-    order = db.query(Order).filter(
-        Order.id == order_id,
-        Order.user_id == user.id
-    ).first()
-
-    if not order:
-        raise HTTPException(
-            status_code=404,
-            detail="Order not found"
-        )
-
-    status_flow = [
-        "placed",
-        "confirmed",
-        "preparing",
-        "out_for_delivery",
-        "delivered"
-    ]
-
-    if order.status == "cancelled":
-        raise HTTPException(
-            status_code=400,
-            detail="Cancelled orders cannot be updated"
-        )
-
-    if order.status == "delivered":
-        raise HTTPException(
-            status_code=400,
-            detail="Order is already delivered"
-        )
-
-    current_index = status_flow.index(order.status)
-
-    order.status = status_flow[current_index + 1]
-
-    db.commit()
-    db.refresh(order)
-
-    return {
-        "message": "Order status updated successfully",
-        "order_id": order.id,
-        "status": order.status
-    }
-
-
-# ==========================================
 # CANCEL ORDER
 # ==========================================
 
@@ -662,36 +804,54 @@ def cancel_order(
     db: Session = Depends(get_db)
 ):
 
-    order = db.query(Order).filter(
-        Order.id == order_id,
-        Order.user_id == user.id
-    ).first()
+    try:
+        order = db.query(Order).filter(
+            Order.id == order_id,
+            Order.user_id == user.id
+        ).with_for_update().first()
 
-    if not order:
+        if not order:
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found"
+            )
+
+        allowed_cancel_statuses = [
+            "placed",
+            "confirmed",
+            "preparing"
+        ]
+
+        if order.status == "cancelled":
+            raise HTTPException(
+                status_code=400,
+                detail="Order is already cancelled"
+            )
+
+        if order.status not in allowed_cancel_statuses:
+            raise HTTPException(
+                status_code=400,
+                detail="Order cannot be cancelled at this stage"
+            )
+
+        order.status = "cancelled"
+
+        db.commit()
+        db.refresh(order)
+
+        return {
+            "message": "Order cancelled successfully",
+            "order_id": order.id,
+            "status": order.status
+        }
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception:
+        db.rollback()
         raise HTTPException(
-            status_code=404,
-            detail="Order not found"
+            status_code=500,
+            detail="Could not cancel order"
         )
-
-    if order.status == "cancelled":
-        raise HTTPException(
-            status_code=400,
-            detail="Order is already cancelled"
-        )
-
-    if order.status in ["out_for_delivery", "delivered"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Order cannot be cancelled at this stage"
-        )
-
-    order.status = "cancelled"
-
-    db.commit()
-    db.refresh(order)
-
-    return {
-        "message": "Order cancelled successfully",
-        "order_id": order.id,
-        "status": order.status
-    }

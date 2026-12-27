@@ -1,5 +1,7 @@
 
+import asyncio
 import json
+import logging
 
 from google.genai import types
 
@@ -9,6 +11,8 @@ from app.agent_tools import GEMINI_TOOL_CONFIG
 from app.mcp_client import call_mcp_tool
 
 
+logger = logging.getLogger(__name__)
+
 client = get_gemini_client()
 
 MODEL_NAME = "gemini-3.5-flash-lite"
@@ -17,10 +21,21 @@ MAX_TOOL_OPERATIONS = 15
 MAX_TOOL_ROUNDS = 8
 MENU_VERIFY_LIMIT = 3
 
+# Gemini is never allowed to place orders.
+BLOCKED_TOOLS = {
+    "place_order"
+}
+
+# Only read-only tools are cached.
 CACHEABLE_TOOLS = {
     "search_restaurants",
     "get_menu",
     "view_cart"
+}
+
+# These tools can change customer cart state.
+MUTATING_TOOLS = {
+    "add_to_cart"
 }
 
 
@@ -49,12 +64,16 @@ def extract_tool_result(result):
 
 async def chat_with_twiggy(
     message: str,
-    access_token: str,
-    allow_order_placement: bool = False
+    access_token: str
 ):
-    """Send a customer message to Gemini and execute MCP tools."""
+    """
+    Process customer messages using Gemini and MCP.
 
-    if not message.strip():
+    Order placement is never allowed through this function.
+    Customer approval and order placement use separate API endpoints.
+    """
+
+    if not isinstance(message, str) or not message.strip():
         raise ValueError("Customer message cannot be empty")
 
     if not access_token:
@@ -78,7 +97,9 @@ async def chat_with_twiggy(
 
     for round_number in range(MAX_TOOL_ROUNDS):
 
-        response = client.models.generate_content(
+        # Run synchronous Gemini generation outside the event loop.
+        response = await asyncio.to_thread(
+            client.models.generate_content,
             model=MODEL_NAME,
             contents=contents,
             config=config
@@ -117,20 +138,17 @@ async def chat_with_twiggy(
 
             try:
 
-                # Never place an order without explicit permission.
-                if (
-                    tool_name == "place_order"
-                    and not allow_order_placement
-                ):
+                # Never execute order placement from Gemini.
+                if tool_name in BLOCKED_TOOLS:
                     tool_result = {
                         "status": "approval_required",
                         "message": (
-                            "The customer must explicitly approve "
-                            "the order before it can be placed."
+                            "Order placement cannot be performed by the AI assistant. "
+                            "The customer must use the explicit order approval flow."
                         )
                     }
 
-                # Reuse previous read-only results.
+                # Reuse read-only results.
                 elif (
                     tool_name in CACHEABLE_TOOLS
                     and cache_key in tool_cache
@@ -140,17 +158,16 @@ async def chat_with_twiggy(
                 elif operation_count >= MAX_TOOL_OPERATIONS:
                     tool_result = {
                         "status": "limit_reached",
-                        "message": (
-                            "The tool operation limit has been reached."
-                        )
+                        "message": "The tool operation limit has been reached."
                     }
 
                 else:
+
                     operation_count += 1
 
-                    print(
-                        f"\nTool operation {operation_count}: "
-                        f"{tool_name}({arguments})"
+                    logger.info(
+                        "Executing MCP tool: %s",
+                        tool_name
                     )
 
                     result = await call_mcp_tool(
@@ -164,11 +181,20 @@ async def chat_with_twiggy(
                     if tool_name in CACHEABLE_TOOLS:
                         tool_cache[cache_key] = tool_result
 
-                    # Automatically verify actual menus after restaurant search.
+                    # Invalidate cached cart after cart mutation.
+                    if tool_name in MUTATING_TOOLS:
+                        tool_cache = {
+                            key: value
+                            for key, value in tool_cache.items()
+                            if key[0] != "view_cart"
+                        }
+
+                    # Automatically verify restaurant menus.
                     if (
                         tool_name == "search_restaurants"
                         and isinstance(tool_result, dict)
                     ):
+
                         restaurants = tool_result.get("restaurants", [])
 
                         menu_verification = []
@@ -194,22 +220,19 @@ async def chat_with_twiggy(
                             )
 
                             if menu_cache_key in tool_cache:
+
                                 menu_result = tool_cache[menu_cache_key]
 
                             elif operation_count >= MAX_TOOL_OPERATIONS:
+
                                 menu_result = {
                                     "status": "limit_reached",
                                     "message": "Menu verification limit reached."
                                 }
 
                             else:
-                                operation_count += 1
 
-                                print(
-                                    f"\nTool operation {operation_count}: "
-                                    f"get_menu({menu_arguments}) "
-                                    "[AUTOMATIC MENU VERIFICATION]"
-                                )
+                                operation_count += 1
 
                                 try:
                                     menu_response = await call_mcp_tool(
@@ -224,11 +247,9 @@ async def chat_with_twiggy(
 
                                     tool_cache[menu_cache_key] = menu_result
 
-                                except Exception as menu_error:
-                                    print(
-                                        "\nMenu verification error:",
-                                        type(menu_error).__name__,
-                                        str(menu_error)
+                                except Exception:
+                                    logger.exception(
+                                        "Restaurant menu verification failed."
                                     )
 
                                     menu_result = {
@@ -245,25 +266,16 @@ async def chat_with_twiggy(
                             })
 
                         tool_result = dict(tool_result)
+
                         tool_result["menu_verification"] = menu_verification
 
-                        # Update the cached search result too.
                         tool_cache[cache_key] = tool_result
 
-            except Exception as error:
-
-                print(
-                    f"\nMCP tool error ({tool_name}): "
-                    f"{type(error).__name__}: {error!r}"
+            except Exception:
+                logger.exception(
+                    "MCP tool operation failed: %s",
+                    tool_name
                 )
-
-                if isinstance(error, BaseExceptionGroup):
-                    for nested in error.exceptions:
-                        print(
-                            "Nested error:",
-                            type(nested).__name__,
-                            repr(nested)
-                        )
 
                 tool_result = {
                     "status": "error",

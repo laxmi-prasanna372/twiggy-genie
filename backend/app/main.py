@@ -1,11 +1,17 @@
 
+import logging
 from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from fastapi import FastAPI
-
+from app.chat_routes import router as chat_router
 from app.database import engine, Base
+
+# Import models so SQLAlchemy registers all tables
 from app import models, user_models, cart_models, order_models
 
+# API routers
 from app.order_routes import router as order_router
 from app.restaurant_routes import router as restaurant_router
 from app.menu_routes import router as menu_router
@@ -14,11 +20,16 @@ from app.auth_routes import router as auth_router
 from app.cart_routes import router as cart_router
 from app.eval_routes import router as eval_router
 
+# MCP server
 from app.mcp_server import mcp
+from fastapi.middleware.cors import CORSMiddleware
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Start MCP session manager
     async with mcp.session_manager.run():
         yield
 
@@ -30,11 +41,22 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-
+# Allow React frontend to communicate with FastAPI
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+# Initialize database tables
 Base.metadata.create_all(bind=engine)
 
 
-# Existing API routers
+# Register API routers
 app.include_router(restaurant_router)
 app.include_router(menu_router)
 app.include_router(search_router)
@@ -42,6 +64,7 @@ app.include_router(auth_router)
 app.include_router(cart_router)
 app.include_router(order_router)
 app.include_router(eval_router)
+app.include_router(chat_router)
 
 
 @app.get("/")
@@ -54,11 +77,25 @@ def home():
 
 @app.get("/health")
 def health_check():
-    return {
-        "status": "healthy",
-        "database": "connected"
-    }
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
 
+        return {
+            "status": "healthy",
+            "database": "connected"
+        }
 
-# Mount MCP after all existing API routes
+    except SQLAlchemyError:
+        logger.exception("Database health check failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "unhealthy",
+                "database": "disconnected"
+            }
+        )
+
+# Mount MCP after API routes
 app.mount("/", mcp.streamable_http_app(json_response=True))
